@@ -24,12 +24,13 @@ from backend.app.telemetry.ingest import (
     Ping,
     SessionStart,
     event_rows,
+    Start,
     Submit,
 )
 
-from backend.app.telemetry.tasks import submit_task
+from backend.app.telemetry.tasks import active_task, session_tasks, start_task, submit_task
 
-logger = logging.getLogger(__name__)
+logger =logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -78,11 +79,6 @@ INSERT INTO sessions (
 VALUES ($1, $2, 'python', now(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 """
 
-_FIRST_TASK = """
-INSERT INTO tasks (task_id, session_id, seq, origin, status, created_at, started_at)
-VALUES ($1, $2, 0, 'original', 'active', now(), now())
-"""
-
 # COPY raises a plain OverflowError, not a database error, for a number too big for its column.
 _STORE_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OverflowError, OSError)
 
@@ -124,35 +120,34 @@ async def acked_up_to(connection: asyncpg.Connection, session_id: UUID, load_seq
 @router.post("/telemetry/sessions", status_code=status.HTTP_201_CREATED)
 async def start_session(start: SessionStart, request: Request) -> dict[str, UUID]:
     session_id = uuid4()
-    task_id = uuid4()
 
+    # Questions come from the interviewer, so a new session has no task yet.
     async with request.app.state.db_pool.acquire() as connection:
-        async with connection.transaction():
-            await connection.execute(
-                _NEW_SESSION,
-                session_id,
-                # A placeholder until candidates log in.
-                uuid4(),
-                start.editor_profile,
-                start.editor_config_hash,
-                start.user_agent,
-                start.platform,
-                start.screen_w,
-                start.screen_h,
-                start.viewport_w,
-                start.viewport_h,
-                start.device_pixel_ratio,
-                start.locale,
-                start.timezone,
-            )
-            await connection.execute(_FIRST_TASK, task_id, session_id)
+        await connection.execute(
+            _NEW_SESSION,
+            session_id,
+            # A placeholder until candidates log in.
+            uuid4(),
+            start.editor_profile,
+            start.editor_config_hash,
+            start.user_agent,
+            start.platform,
+            start.screen_w,
+            start.screen_h,
+            start.viewport_w,
+            start.viewport_h,
+            start.device_pixel_ratio,
+            start.locale,
+            start.timezone,
+        )
 
-    return {"session_id": session_id, "task_id": task_id}
+    return {"session_id": session_id}
 
 _MESSAGES: dict[str, type[BaseModel]] = {
     "hello": Hello,
     "ping": Ping,
     "clock": ClockSamples,
+    "start": Start,
     "submit": Submit,
 }
 
@@ -211,6 +206,8 @@ class _TelemetrySocket:
                 await self.pong(body, received_ms)
             elif kind == "clock":
                 await self.clock(body)
+            elif kind == "start":
+                await self.start(body)
             elif kind == "submit":
                 await self.submit(body)
             else:
@@ -240,9 +237,10 @@ class _TelemetrySocket:
             load_seq, offset = await store_clock_samples(
                 connection, self.locks, self.session_id, self.websocket, clock.samples
             )
+            tasks = await session_tasks(connection, self.session_id)
         self.offsets[load_seq] = offset
         self.load_seq = load_seq
-        await self.websocket.send_json({"ready": {"load_seq": load_seq}})
+        await self.websocket.send_json({"ready": {"load_seq": load_seq, "tasks": tasks}})
 
     async def batch(self, batch: Batch) -> None:
         if not self.locks.owns(batch.session_id, self.websocket):
@@ -258,6 +256,11 @@ class _TelemetrySocket:
                 )
             self.offsets[batch.load_seq] = offset
 
+            # Only the open task takes events, so a reload cannot reopen a submitted one.
+            open_task = await active_task(connection, batch.session_id)
+            if any(event.task_id not in (None, open_task) for event in batch.events):
+                raise _Refused(status.WS_1008_POLICY_VIOLATION, "task not open")
+
             await store_batch(connection, batch, offset)
             up_to = await acked_up_to(connection, batch.session_id, batch.load_seq)
 
@@ -265,6 +268,14 @@ class _TelemetrySocket:
             await self.websocket.send_json(
                 {"ack": {"load_seq": batch.load_seq, "up_to_batch_seq": up_to}}
             )
+
+    async def start(self, start: Start) -> None:
+        async with self.pool.acquire() as connection:
+            if not await start_task(connection, self.session_id, start.task_id):
+                logger.info("Task %s not started: not pending, or another task is open", start.task_id)
+            tasks = await session_tasks(connection, self.session_id)
+        # Sent either way, so the page always shows the tasks as the server holds them.
+        await self.websocket.send_json({"tasks": tasks})
 
     async def submit(self, submission: Submit) -> None:
         if self.load_seq is None:
