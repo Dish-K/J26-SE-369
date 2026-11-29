@@ -17,6 +17,23 @@ VALUES ($1, $2, $3, $4, $5, $6)
 
 _ALREADY_SUBMITTED = "SELECT 1 FROM task_submissions WHERE task_id = $1 AND session_id = $2"
 
+_SESSION_TASKS = """
+SELECT task_id, seq, question_text, status
+FROM tasks
+WHERE session_id = $1
+ORDER BY seq
+"""
+
+# SessionLocks allow one socket per session, so two starts never race past NOT EXISTS.
+_START_TASK = """
+UPDATE tasks SET status = 'active', started_at = now()
+WHERE task_id = $1 AND session_id = $2 AND status = 'pending'
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE session_id = $2 AND status = 'active')
+RETURNING task_id
+"""
+
+_ACTIVE_TASK = "SELECT task_id FROM tasks WHERE session_id = $1 AND status = 'active'"
+
 async def submit_task(
     connection: asyncpg.Connection, session_id: UUID, load_seq: int, submission: Submit
 ) -> bool:
@@ -38,3 +55,16 @@ async def submit_task(
             load_seq,
         )
         return True
+
+async def session_tasks(connection: asyncpg.Connection, session_id: UUID) -> list[dict]:
+    rows = await connection.fetch(_SESSION_TASKS, session_id)
+    # send_json cannot encode a UUID.
+    return [{**dict(row), "task_id": str(row["task_id"])} for row in rows]
+
+
+async def start_task(connection: asyncpg.Connection, session_id: UUID, task_id: UUID) -> bool:
+    return await connection.fetchval(_START_TASK, task_id, session_id) is not None
+
+
+async def active_task(connection: asyncpg.Connection, session_id: UUID) -> UUID | None:
+    return await connection.fetchval(_ACTIVE_TASK, session_id)
