@@ -104,6 +104,11 @@ class Submit(BaseModel):
     code_text: str
     version_id: int = Field(ge=1)
 
+class Start(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: UUID
+
 
 # Read from Event, so the row values and the COPY column list cannot drift apart.
 CLIENT_COLUMNS = tuple(Event.model_fields)
