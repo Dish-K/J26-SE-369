@@ -102,6 +102,14 @@ _NEW_SESSION = (
     "INSERT INTO sessions (session_id, candidate_id, language, started_at) "
     "VALUES ($1, $2, 'python', now())"
 )
+_OPEN_TASK = (
+    "INSERT INTO tasks (task_id, session_id, seq, origin, status, created_at, started_at) "
+    "VALUES ($1, $2, 0, 'original', 'active', now(), now())"
+)
+_QUESTION = (
+    "INSERT INTO tasks (task_id, session_id, seq, origin, created_by, status, created_at, question_text) "
+    "VALUES ($1, $2, $3, 'original', 'interviewer', 'pending', now(), $4)"
+)
 # sessions last: the other tables point to it.
 _SESSION_TABLES = ("events", "ingested_batches", "clock_sync_samples", "feature_vectors", "task_submissions", "tasks", "sessions" )
 
@@ -209,6 +217,8 @@ def _sql(statement, *args):
 def session(database):
     session_id = uuid4()
     _sql(_NEW_SESSION, session_id, uuid4())
+    # TASK is open, so the batches these tests send are accepted.
+    _sql(_OPEN_TASK, TASK, session_id)
     yield session_id
     for table in _SESSION_TABLES:
         _sql(f"DELETE FROM {table} WHERE session_id = $1", session_id)
@@ -228,7 +238,7 @@ class _Page:
 
 
 # What the browser does on connect: hello, the timed pings, then all samples in one message.
-def _handshake(websocket, session, page=None):
+def _ready(websocket, session, page=None):
     page = page or _Page()
     websocket.send_json({"hello": {"session_id": str(session)}})
     samples = []
@@ -237,7 +247,11 @@ def _handshake(websocket, session, page=None):
         pong = websocket.receive_json()["pong"]
         samples.append({**pong, "t3": page.now()})
     websocket.send_json({"clock": {"samples": samples}})
-    return websocket.receive_json()["ready"]["load_seq"]
+    return websocket.receive_json()["ready"]
+
+
+def _handshake(websocket, session, page=None):
+    return _ready(websocket, session, page)["load_seq"]
 
 
 def _close_code(message, session=None):
@@ -322,28 +336,27 @@ def _start(client, started):
     return ids
 
 
-def test_starting_a_session_creates_the_session_and_its_first_task(started):
+def _question(session_id, seq=0, text="Reverse a list."):
+    task_id = uuid4()
+    _sql(_QUESTION, task_id, session_id, seq, text)
+    return task_id
+
+
+# The reply lists every task in the session; this returns each one's status.
+def _start_question(websocket, task_id):
+    websocket.send_json({"start": {"task_id": str(task_id)}})
+    return {UUID(task["task_id"]): task["status"] for task in websocket.receive_json()["tasks"]}
+
+
+def test_starting_a_session_creates_the_session_without_a_task(started):
     with TestClient(app) as client:
         ids = _start(client, started)
 
+    assert list(ids) == ["session_id"]
     session = _sql("SELECT * FROM sessions WHERE session_id = $1", ids["session_id"])[0]
     assert {key: session[key] for key in _SESSION_START} == _SESSION_START
     assert session["language"] == "python"
-
-    task = _sql("SELECT * FROM tasks WHERE task_id = $1", ids["task_id"])[0]
-    assert (task["session_id"], task["seq"], task["origin"], task["status"]) == (
-        ids["session_id"], 0, "original", "active",
-    )
-
-
-def test_a_started_session_accepts_keystrokes(started):
-    with TestClient(app) as client:
-        ids = _start(client, started)
-        batch = _batch(_key(0, 1.0, task=ids["task_id"]), session=ids["session_id"])
-        with client.websocket_connect("/ws/telemetry") as websocket:
-            assert _handshake(websocket, ids["session_id"]) == 0            
-            websocket.send_text(batch.model_dump_json())
-            assert websocket.receive_json() == _ack(0)
+    assert _sql("SELECT count(*) FROM tasks WHERE session_id = $1", ids["session_id"])[0][0] == 0
 
 
 # The browser may not pick the language; a bad hash or size is refused before the database.
@@ -435,29 +448,33 @@ def _submit_message(task_id, code="print(1)", version_id=3):
 
 def test_submitting_stores_the_code_and_closes_the_task(started):
     with TestClient(app) as client:
-        ids = _start(client, started)
+        session_id = _start(client, started)["session_id"]
+        task_id = _question(session_id)
         with client.websocket_connect("/ws/telemetry") as websocket:
-            assert _handshake(websocket, ids["session_id"]) == 0
-            websocket.send_json(_submit_message(ids["task_id"]))
-            assert websocket.receive_json() == {"submitted": {"task_id": str(ids["task_id"])}}
+            assert _handshake(websocket, session_id) == 0
+            _start_question(websocket, task_id)
+            websocket.send_json(_submit_message(task_id))
+            assert websocket.receive_json() == {"submitted": {"task_id": str(task_id)}}
 
-    submission = _sql("SELECT * FROM task_submissions WHERE task_id = $1", ids["task_id"])[0]
+    submission = _sql("SELECT * FROM task_submissions WHERE task_id = $1", task_id)[0]
     assert (submission["code_text"], submission["version_id"], submission["load_seq"]) == ("print(1)", 3, 0)
-    task = _sql("SELECT status, submitted_at FROM tasks WHERE task_id = $1", ids["task_id"])[0]
+    task = _sql("SELECT status, submitted_at FROM tasks WHERE task_id = $1", task_id)[0]
     assert task["status"] == "submitted"
     assert task["submitted_at"] == submission["submitted_at"]
 
 
 def test_a_resent_submit_gets_the_same_answer(started):
     with TestClient(app) as client:
-        ids = _start(client, started)
+        session_id = _start(client, started)["session_id"]
+        task_id = _question(session_id)
         with client.websocket_connect("/ws/telemetry") as websocket:
-            _handshake(websocket, ids["session_id"])
+            _handshake(websocket, session_id)
+            _start_question(websocket, task_id)
             for _ in range(2):
-                websocket.send_json(_submit_message(ids["task_id"]))
-                assert websocket.receive_json() == {"submitted": {"task_id": str(ids["task_id"])}}
+                websocket.send_json(_submit_message(task_id))
+                assert websocket.receive_json() == {"submitted": {"task_id": str(task_id)}}
 
-    assert _sql("SELECT count(*) FROM task_submissions WHERE task_id = $1", ids["task_id"])[0][0] == 1
+    assert _sql("SELECT count(*) FROM task_submissions WHERE task_id = $1", task_id)[0][0] == 1
 
 
 def test_submitting_a_task_that_is_not_open_is_refused(started):
@@ -469,3 +486,69 @@ def test_submitting_a_task_that_is_not_open_is_refused(started):
             with pytest.raises(WebSocketDisconnect) as closed:
                 websocket.receive_json()
     assert closed.value.code == 1008
+
+
+def test_ready_lists_the_sessions_questions_in_order(started):
+    with TestClient(app) as client:
+        session_id = _start(client, started)["session_id"]
+        # Added out of order, so the list must follow seq.
+        second = _question(session_id, seq=1, text="Sum a list.")
+        first = _question(session_id, seq=0)
+        with client.websocket_connect("/ws/telemetry") as websocket:
+            tasks = _ready(websocket, session_id)["tasks"]
+
+    assert tasks == [
+        {"task_id": str(first), "seq": 0, "question_text": "Reverse a list.", "status": "pending"},
+        {"task_id": str(second), "seq": 1, "question_text": "Sum a list.", "status": "pending"},
+    ]
+
+
+def test_a_started_question_takes_keystrokes(started):
+    with TestClient(app) as client:
+        session_id = _start(client, started)["session_id"]
+        task_id = _question(session_id)
+        batch = _batch(_key(0, 1.0, task=task_id), session=session_id)
+        with client.websocket_connect("/ws/telemetry") as websocket:
+            _handshake(websocket, session_id)
+            assert _start_question(websocket, task_id) == {task_id: "active"}
+            websocket.send_text(batch.model_dump_json())
+            assert websocket.receive_json() == _ack(0)
+
+    assert _sql("SELECT started_at FROM tasks WHERE task_id = $1", task_id)[0][0] is not None
+
+
+def test_only_one_question_is_open_at_a_time(started):
+    with TestClient(app) as client:
+        session_id = _start(client, started)["session_id"]
+        first, second = _question(session_id, seq=0), _question(session_id, seq=1)
+        with client.websocket_connect("/ws/telemetry") as websocket:
+            _handshake(websocket, session_id)
+            _start_question(websocket, first)
+            assert _start_question(websocket, second) == {first: "active", second: "pending"}
+
+            websocket.send_json(_submit_message(first))
+            websocket.receive_json()
+            # A submitted question never opens again, and the next one can now start.
+            assert _start_question(websocket, first) == {first: "submitted", second: "pending"}
+            assert _start_question(websocket, second) == {first: "submitted", second: "active"}
+
+
+# The submitted case is what a page reloaded after submitting would send.
+@pytest.mark.parametrize("submitted", [False, True])
+def test_keystrokes_for_a_question_that_is_not_open_are_refused(started, submitted):
+    with TestClient(app) as client:
+        session_id = _start(client, started)["session_id"]
+        task_id = _question(session_id)
+        batch = _batch(_key(0, 1.0, task=task_id), session=session_id)
+        with client.websocket_connect("/ws/telemetry") as websocket:
+            _handshake(websocket, session_id)
+            if submitted:
+                _start_question(websocket, task_id)
+                websocket.send_json(_submit_message(task_id))
+                websocket.receive_json()
+            websocket.send_text(batch.model_dump_json())
+            with pytest.raises(WebSocketDisconnect) as closed:
+                websocket.receive_json()
+
+    assert closed.value.code == 1008
+    assert _sql("SELECT count(*) FROM events WHERE session_id = $1", session_id)[0][0] == 0
