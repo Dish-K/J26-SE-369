@@ -103,7 +103,7 @@ SQL. They belong to the shared feature schema in `shared_features/`.
 
 Once a numbered file has been applied to a shared database, leave it as it is
 and put the change in a new file. 007 had a wrong unique key, and 008 fixes it
-this way. The next free number is `012`.
+this way. The next free number is `013`.
 
 Do not put `BEGIN` or `COMMIT` in a migration file. The runner already runs each
 file in one transaction together with its `schema_migrations` row, and a
