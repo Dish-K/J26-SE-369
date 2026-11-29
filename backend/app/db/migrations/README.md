@@ -19,6 +19,7 @@ complete until it has run.
 | `009_classifier_flag_source_context.sql` | Adds `load_seq` and `version_id` to `classifier_flags`: the document a flag's lines refer to |
 | `010_classifier_flag_independent_identity.sql` | Drops the episode unique key, so `flag_id` alone identifies a flag |
 | `011_classifier_lifecycle_checkpoints.sql` | C2 restart checkpoints, one per task and model version |
+| `012_task_question_text.sql` | Adds `question_text` to `tasks`: the question the interviewer sent |
 
 The `verify_*.sql` scripts test the schema inside a transaction and roll back,
 so they leave no rows behind:
