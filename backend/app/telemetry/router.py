@@ -4,7 +4,7 @@ from time import time_ns
 from uuid import UUID, uuid4
 
 import asyncpg
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, ValidationError
 
 from backend.app.telemetry.clock_store import (
@@ -21,6 +21,7 @@ from backend.app.telemetry.ingest import (
     Batch,
     ClockSamples,
     Hello,
+    NewQuestion,
     Ping,
     SessionStart,
     event_rows,
@@ -28,9 +29,15 @@ from backend.app.telemetry.ingest import (
     Submit,
 )
 
-from backend.app.telemetry.tasks import active_task, session_tasks, start_task, submit_task
+from backend.app.telemetry.tasks import (
+    active_task,
+    add_question,
+    session_tasks,
+    start_task,
+    submit_task,
+)
 
-logger =logging.getLogger(__name__)
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -77,6 +84,13 @@ INSERT INTO sessions (
   screen_w, screen_h, viewport_w, viewport_h, device_pixel_ratio, locale, timezone
 )
 VALUES ($1, $2, 'python', now(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+"""
+
+_RECENT_SESSIONS = """
+SELECT session_id, started_at
+FROM sessions
+ORDER BY started_at DESC
+LIMIT 20
 """
 
 # COPY raises a plain OverflowError, not a database error, for a number too big for its column.
@@ -142,6 +156,43 @@ async def start_session(start: SessionStart, request: Request) -> dict[str, UUID
         )
 
     return {"session_id": session_id}
+
+async def _push(locks: SessionLocks, session_id: UUID, message: dict) -> None:
+    websocket = locks.owner(session_id)
+    if websocket is None:
+        return
+    try:
+        await websocket.send_json(message)
+    except (WebSocketDisconnect, RuntimeError):
+        # A page that just closed gets the list in ready when it connects again.
+        logger.info("Could not push to session %s", session_id)
+
+@router.get("/telemetry/sessions")
+async def list_sessions(request: Request) -> list[dict]:
+    locks: SessionLocks = request.app.state.telemetry_session_locks
+    sessions = []
+    async with request.app.state.db_pool.acquire() as connection:
+        for row in await connection.fetch(_RECENT_SESSIONS):
+            sessions.append({
+                "session_id": row["session_id"],
+                "started_at": row["started_at"],
+                "connected": locks.is_held(row["session_id"]),
+                "tasks": await session_tasks(connection, row["session_id"]),
+            })
+    return sessions
+
+@router.post("/telemetry/sessions/{session_id}/tasks", status_code=status.HTTP_201_CREATED)
+async def send_question(
+    session_id: UUID, question: NewQuestion, request: Request
+) -> dict[str, UUID]:
+    async with request.app.state.db_pool.acquire() as connection:
+        task_id = await add_question(connection, session_id, question.question_text)
+        if task_id is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown session")
+        tasks = await session_tasks(connection, session_id)
+
+    await _push(request.app.state.telemetry_session_locks, session_id, {"tasks": tasks})
+    return {"task_id": task_id}
 
 _MESSAGES: dict[str, type[BaseModel]] = {
     "hello": Hello,
