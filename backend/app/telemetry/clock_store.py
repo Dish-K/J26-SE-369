@@ -31,6 +31,10 @@ class SessionLocks:
         with self._guard:
             return session_id in self._owners
 
+    def owner(self, session_id: UUID) -> object | None:
+        with self._guard:
+            return self._owners.get(session_id)
+
     def release(self, session_id: UUID, owner: object) -> None:
         with self._guard:
             if self._owners.get(session_id) is owner:
