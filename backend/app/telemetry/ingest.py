@@ -82,6 +82,11 @@ class SessionStart(BaseModel):
     locale: str | None = None
     timezone: str | None = None
 
+class NewQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question_text: str = Field(min_length=1)
+
 class Hello(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
