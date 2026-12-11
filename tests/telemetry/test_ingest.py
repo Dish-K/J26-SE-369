@@ -348,8 +348,11 @@ def _start_question(websocket, task_id):
     return {UUID(task["task_id"]): task["status"] for task in websocket.receive_json()["tasks"]}
 
 
-def _send_question(client, session_id, text="Reverse a list."):
-    return client.post(f"/telemetry/sessions/{session_id}/tasks", json={"question_text": text})
+def _send_question(client, session_id, text="Reverse a list.", condition=None):
+    return client.post(
+        f"/telemetry/sessions/{session_id}/tasks",
+        json={"question_text": text, "condition": condition},
+    )
 
 
 def _listed(client, session_id):
@@ -507,8 +510,8 @@ def test_ready_lists_the_sessions_questions_in_order(started):
             tasks = _ready(websocket, session_id)["tasks"]
 
     assert tasks == [
-        {"task_id": str(first), "seq": 0, "question_text": "Reverse a list.", "status": "pending"},
-        {"task_id": str(second), "seq": 1, "question_text": "Sum a list.", "status": "pending"},
+        {"task_id": str(first), "seq": 0, "question_text": "Reverse a list.", "status": "pending", "condition": None},
+        {"task_id": str(second), "seq": 1, "question_text": "Sum a list.", "status": "pending", "condition": None},
     ]
 
 
@@ -566,18 +569,21 @@ def test_keystrokes_for_a_question_that_is_not_open_are_refused(started, submitt
 def test_a_sent_question_waits_as_pending_with_the_next_seq(started):
     with TestClient(app) as client:
         session_id = _start(client, started)["session_id"]
-        replies = [_send_question(client, session_id, text) for text in ("Reverse a list.", "Sum a list.")]
+        replies = [
+            _send_question(client, session_id, "Reverse a list.", condition="no_ai"),
+            _send_question(client, session_id, "Sum a list."),
+        ]
 
     assert [reply.status_code for reply in replies] == [201, 201]
     rows = _sql(
-        "SELECT task_id, seq, created_by, status, question_text, started_at FROM tasks "
+        "SELECT task_id, seq, created_by, status, question_text, condition, started_at FROM tasks "
         "WHERE session_id = $1 ORDER BY seq",
         session_id,
     )
     assert [str(row["task_id"]) for row in rows] == [reply.json()["task_id"] for reply in replies]
     assert [tuple(row)[1:] for row in rows] == [
-        (0, "interviewer", "pending", "Reverse a list.", None),
-        (1, "interviewer", "pending", "Sum a list.", None),
+        (0, "interviewer", "pending", "Reverse a list.", "no_ai", None),
+        (1, "interviewer", "pending", "Sum a list.", None, None),
     ]
 
 
@@ -595,14 +601,25 @@ def test_an_empty_question_is_refused(started, text):
     assert _sql("SELECT count(*) FROM tasks WHERE session_id = $1", session_id)[0][0] == 0
 
 
+def test_an_unknown_condition_is_refused(started):
+    with TestClient(app) as client:
+        session_id = _start(client, started)["session_id"]
+        assert _send_question(client, session_id, condition="chatgpt").status_code == 422
+
+    assert _sql("SELECT count(*) FROM tasks WHERE session_id = $1", session_id)[0][0] == 0
+
+
 def test_a_sent_question_is_pushed_to_the_open_page(started):
     with TestClient(app) as client:
         session_id = _start(client, started)["session_id"]
         with client.websocket_connect("/ws/telemetry") as websocket:
             assert _ready(websocket, session_id)["tasks"] == []
-            task_id = _send_question(client, session_id).json()["task_id"]
+            task_id = _send_question(client, session_id, condition="external_ai").json()["task_id"]
             assert websocket.receive_json() == {
-                "tasks": [{"task_id": task_id, "seq": 0, "question_text": "Reverse a list.", "status": "pending"}]
+                "tasks": [{
+                    "task_id": task_id, "seq": 0, "question_text": "Reverse a list.",
+                    "status": "pending", "condition": "external_ai",
+                }]
             }
 
 
@@ -617,5 +634,5 @@ def test_the_session_list_shows_who_is_connected_and_their_questions(started):
 
     assert (before["connected"], during["connected"]) == (False, True)
     assert during["tasks"] == [
-        {"task_id": str(task_id), "seq": 0, "question_text": "Reverse a list.", "status": "pending"}
+        {"task_id": str(task_id), "seq": 0, "question_text": "Reverse a list.", "status": "pending", "condition": None}
     ]
