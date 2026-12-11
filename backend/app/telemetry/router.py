@@ -186,7 +186,9 @@ async def send_question(
     session_id: UUID, question: NewQuestion, request: Request
 ) -> dict[str, UUID]:
     async with request.app.state.db_pool.acquire() as connection:
-        task_id = await add_question(connection, session_id, question.question_text)
+        task_id = await add_question(
+            connection, session_id, question.question_text, question.condition
+        )
         if task_id is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown session")
         tasks = await session_tasks(connection, session_id)

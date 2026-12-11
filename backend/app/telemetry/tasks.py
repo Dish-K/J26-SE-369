@@ -18,7 +18,7 @@ VALUES ($1, $2, $3, $4, $5, $6)
 _ALREADY_SUBMITTED = "SELECT 1 FROM task_submissions WHERE task_id = $1 AND session_id = $2"
 
 _SESSION_TASKS = """
-SELECT task_id, seq, question_text, status
+SELECT task_id, seq, question_text, status, condition
 FROM tasks
 WHERE session_id = $1
 ORDER BY seq
@@ -37,8 +37,9 @@ _ACTIVE_TASK = "SELECT task_id FROM tasks WHERE session_id = $1 AND status = 'ac
 _LOCK_SESSION = "SELECT session_id FROM sessions WHERE session_id = $1 FOR UPDATE"
 
 _ADD_QUESTION = """
-INSERT INTO tasks (task_id, session_id, seq, origin, created_by, status, created_at, question_text)
-SELECT $1, $2, COALESCE(max(seq) + 1, 0), 'original', 'interviewer', 'pending', now(), $3
+INSERT INTO tasks
+  (task_id, session_id, seq, origin, created_by, status, created_at, question_text, condition)
+SELECT $1, $2, COALESCE(max(seq) + 1, 0), 'original', 'interviewer', 'pending', now(), $3, $4
 FROM tasks
 WHERE session_id = $2
 """
@@ -80,12 +81,12 @@ async def active_task(connection: asyncpg.Connection, session_id: UUID) -> UUID 
 
 
 async def add_question(
-    connection: asyncpg.Connection, session_id: UUID, question_text: str
+    connection: asyncpg.Connection, session_id: UUID, question_text: str, condition: str | None
 ) -> UUID | None:
     task_id = uuid4()
     async with connection.transaction():
         # Locked, so two questions sent at once cannot take the same seq.
         if await connection.fetchval(_LOCK_SESSION, session_id) is None:
             return None
-        await connection.execute(_ADD_QUESTION, task_id, session_id, question_text)
+        await connection.execute(_ADD_QUESTION, task_id, session_id, question_text, condition)
     return task_id

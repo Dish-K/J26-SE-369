@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -86,6 +87,8 @@ class NewQuestion(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     question_text: str = Field(min_length=1)
+    # The study condition, which labels the question's windows for training; None outside a study.
+    condition: Literal["no_ai", "ide_ai", "external_ai"] | None = None
 
 class Hello(BaseModel):
     model_config = ConfigDict(extra="forbid")
