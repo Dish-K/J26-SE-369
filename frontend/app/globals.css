@@ -509,3 +509,57 @@ button.button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 .open-question-text { margin: 0; font-size: 18px; line-height: 1.5; white-space: pre-wrap; }
 
 .open-question-condition { margin: 0; font-weight: 700; }
+
+.interviewer-desk { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 40px; align-items: start; width: 100%; }
+
+.session-list { display: grid; gap: 12px; min-width: 0; }
+
+.session-list ol { margin: 0; padding: 0; list-style: none; border-top: 2px solid var(--color-text); }
+
+.session-button { display: grid; gap: 4px; width: 100%; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--color-line); background: transparent; color: var(--color-text); font: inherit; text-align: left; cursor: pointer; }
+
+.session-button:hover { background: var(--color-surface); }
+
+.session-button[aria-current="true"] { background: var(--color-paper); box-shadow: inset 3px 0 0 var(--color-accent); }
+
+.session-id { font-family: var(--font-mono); font-size: 13px; font-weight: 700; }
+
+.session-meta { color: var(--color-muted); font-size: 13px; }
+
+.connection { display: inline-flex; align-items: center; gap: 6px; color: var(--color-muted); font-family: var(--font-mono); font-size: 12px; font-weight: 700; }
+
+.connection::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-line); }
+
+.connection-on { color: var(--color-text); }
+
+.connection-on::before { background: #1f8a4c; }
+
+.session-detail { display: grid; gap: 24px; min-width: 0; }
+
+.session-detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px 16px; }
+
+.session-detail-head h2 { margin: 0; font-size: clamp(24px, 3vw, 32px); letter-spacing: -.03em; }
+
+.question-body { display: grid; gap: 2px; min-width: 0; }
+
+.question-condition { color: var(--color-muted); font-size: 13px; }
+
+.question-form { display: grid; gap: 10px; padding: 20px; border: 2px solid var(--color-text); background: var(--color-paper); }
+
+.question-form label { font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+
+.question-form textarea, .question-form select { width: 100%; padding: 10px 12px; border: 1px solid var(--color-text); background: #fff; color: var(--color-text); font: inherit; }
+
+.question-form textarea { min-height: 120px; resize: vertical; }
+
+.question-form .button { justify-self: start; }
+
+.field-note { margin: 0; color: var(--color-muted); font-size: 13px; }
+
+.form-message { margin: 0; font-weight: 700; }
+
+.form-message-error { color: var(--color-accent-dark); }
+
+@media (max-width: 760px) {
+  .interviewer-desk { grid-template-columns: 1fr; }
+}
