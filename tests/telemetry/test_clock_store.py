@@ -46,6 +46,30 @@ def test_only_the_owner_can_release_a_session():
     assert locks.take(session, second)
 
 
+def test_a_session_counts_as_disconnected_from_server_start_until_it_connects():
+    started = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    locks = SessionLocks(clock=lambda: started)
+    session = uuid4()
+
+    assert locks.disconnected_since(session) == started
+    locks.take(session, object())
+    assert locks.disconnected_since(session) is None
+
+
+def test_a_release_restarts_the_disconnected_time():
+    now = [datetime(2026, 12, 1, 10, 0, tzinfo=UTC)]
+    locks = SessionLocks(clock=lambda: now[0])
+    session, owner = uuid4(), object()
+    locks.take(session, owner)
+
+    now[0] = datetime(2026, 12, 1, 10, 7, tzinfo=UTC)
+    locks.release(session, object())
+    assert locks.disconnected_since(session) is None
+
+    locks.release(session, owner)
+    assert locks.disconnected_since(session) == datetime(2026, 12, 1, 10, 7, tzinfo=UTC)
+
+
 def test_a_handshake_needs_exactly_the_agreed_number_of_samples():
     # Refused before the database is touched, so no connection is needed.
     with pytest.raises(ValueError):

@@ -19,6 +19,7 @@ complete until it has run.
 | `009_classifier_flag_source_context.sql` | Adds `load_seq` and `version_id` to `classifier_flags`: the document a flag's lines refer to |
 | `010_classifier_flag_independent_identity.sql` | Drops the episode unique key, so `flag_id` alone identifies a flag |
 | `011_classifier_lifecycle_checkpoints.sql` | C2 restart checkpoints, one per task and model version |
+| `012_task_question_text.sql` | Adds `question_text` to `tasks`: the question the interviewer sent |
 
 The `verify_*.sql` scripts test the schema inside a transaction and roll back,
 so they leave no rows behind:
@@ -102,7 +103,7 @@ SQL. They belong to the shared feature schema in `shared_features/`.
 
 Once a numbered file has been applied to a shared database, leave it as it is
 and put the change in a new file. 007 had a wrong unique key, and 008 fixes it
-this way. The next free number is `012`.
+this way. The next free number is `013`.
 
 Do not put `BEGIN` or `COMMIT` in a migration file. The runner already runs each
 file in one transaction together with its `schema_migrations` row, and a
