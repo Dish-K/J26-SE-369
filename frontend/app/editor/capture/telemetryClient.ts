@@ -7,6 +7,8 @@ const MAX_BATCH_EVENTS = 25;
 const HANDSHAKE_SAMPLES = 8;
 // Must match SESSION_OPEN_ELSEWHERE in backend/app/telemetry/router.py.
 const SESSION_OPEN_ELSEWHERE = 4409;
+// Must match the close reason in backend/app/telemetry/router.py.
+const UNKNOWN_SESSION = "unknown session";
 const RETRY_MS = 2_000;
 const RETRY_FOR_MS = 45_000;
 const ACK_WAIT_MS = 10_000;
@@ -24,13 +26,24 @@ export type CapturedEvent = {
   [column: string]: number | string | boolean | null;
 };
 
-type SessionIds = { session_id: string; task_id: string };
+export type Condition = "no_ai" | "ide_ai" | "external_ai";
+
+export type Task = {
+  task_id: string;
+  seq: number;
+  question_text: string | null;
+  status: "pending" | "active" | "submitted" | "expired";
+  condition: Condition | null;
+};
+
+type SessionIds = { session_id: string };
 
 type Sample = { t0: number; t1: number; t2: number; t3: number };
 
 type Reply = {
   pong?: { t0: number; t1: number; t2: number };
-  ready?: { load_seq: number };
+  ready?: { load_seq: number; tasks: Task[] };
+  tasks?: Task[];
   ack?: { load_seq: number; up_to_batch_seq: number };
   submitted?: { task_id: string };
 };
@@ -43,6 +56,7 @@ export class TelemetryClient {
   private readonly ids: SessionIds;
   private readonly channel: BroadcastChannel | null;
   private readonly listeners = new Set<(status: CaptureStatus) => void>();
+  private readonly taskListeners = new Set<(tasks: Task[]) => void>();
   private socket: WebSocket | null = null;
   private status: CaptureStatus = "connecting";
   private samples: Sample[] = [];
@@ -52,7 +66,9 @@ export class TelemetryClient {
   private nextBatchSeq = 0;
   private openElsewhere = false;
   private retryUntil = 0;
-  private taskOpen = true;
+  // The server's list, so the open question is always the one it chose.
+  private tasks: Task[] = [];
+  private submitting = false;
   private submittedTask: string | null = null;
 
   constructor(ids: SessionIds) {
@@ -75,6 +91,21 @@ export class TelemetryClient {
     };
   }
 
+  onTasks(listener: (tasks: Task[]) => void): () => void {
+    this.taskListeners.add(listener);
+    listener(this.tasks);
+    return () => {
+      this.taskListeners.delete(listener);
+    };
+  }
+
+  // The server answers with the task list whether or not the question started.
+  start(taskId: string): void {
+    if (this.status === "ready") {
+      this.socket?.send(JSON.stringify({ start: { task_id: taskId } }));
+    }
+  }
+
   retry(): void {
     if (this.status !== "blocked") {
       return;
@@ -84,11 +115,12 @@ export class TelemetryClient {
   }
 
   record(event: CapturedEvent): void {
-    // Only a ready connection has a load_seq to send with the event, and a submitted task takes no more.
-    if (this.status !== "ready" || !this.taskOpen) {
+    // Only a ready connection has a load_seq to send, and only the open question takes keys.
+    const open = this.openTask();
+    if (this.status !== "ready" || !open || this.submitting) {
       return;
     }
-    this.buffer.push({ ...event, task_id: this.ids.task_id });
+    this.buffer.push({ ...event, task_id: open.task_id });
     if (this.buffer.length >= MAX_BATCH_EVENTS) {
       this.flush();
     }
@@ -96,28 +128,31 @@ export class TelemetryClient {
 
   // True once the server has stored the answer; false means it was not submitted.
   async submit(code: string, versionId: number): Promise<boolean> {
-    if (this.status !== "ready" || !this.taskOpen) {
+    const open = this.openTask();
+    if (this.status !== "ready" || !open || this.submitting) {
       return false;
     }
-    this.taskOpen = false;
+    this.submitting = true;
     this.flush();
 
-    // Every keystroke must be stored before the task closes, or its last windows miss them.
-    if (await this.waitFor(() => this.unconfirmed.length === 0, ACK_WAIT_MS)) {
-      const text = JSON.stringify({
-        submit: { task_id: this.ids.task_id, code_text: code, version_id: versionId },
-      });
-      for (let attempt = 0; attempt < SUBMIT_ATTEMPTS; attempt++) {
-        // A resend is safe: the server answers a stored submission again.
-        this.socket?.send(text);
-        if (await this.waitFor(() => this.submittedTask === this.ids.task_id, SUBMIT_WAIT_MS)) {
-          return true;
+    try {
+      // Every keystroke must be stored before the task closes, or its last windows miss them.
+      if (await this.waitFor(() => this.unconfirmed.length === 0, ACK_WAIT_MS)) {
+        const text = JSON.stringify({
+          submit: { task_id: open.task_id, code_text: code, version_id: versionId },
+        });
+        for (let attempt = 0; attempt < SUBMIT_ATTEMPTS; attempt++) {
+          // A resend is safe: the server answers a stored submission again.
+          this.socket?.send(text);
+          if (await this.waitFor(() => this.submittedTask === open.task_id, SUBMIT_WAIT_MS)) {
+            return true;
+          }
         }
       }
+      return false;
+    } finally {
+      this.submitting = false;
     }
-
-    this.taskOpen = this.status === "ready";
-    return false;
   }
 
   private connect(autoRetry: boolean): void {
@@ -160,14 +195,22 @@ export class TelemetryClient {
       this.loadSeq = reply.ready.load_seq;
       this.nextBatchSeq = 0;
       this.retryUntil = 0;
+      this.setTasks(reply.ready.tasks);
       this.setStatus("ready");
+    } else if (reply.tasks) {
+      this.setTasks(reply.tasks);
     } else if (reply.ack) {
       const { load_seq, up_to_batch_seq } = reply.ack;
       this.unconfirmed = this.unconfirmed.filter(
         (batch) => batch.loadSeq !== load_seq || batch.batchSeq > up_to_batch_seq,
       );
     } else if (reply.submitted) {
-      this.submittedTask = reply.submitted.task_id;
+      const { task_id } = reply.submitted;
+      this.submittedTask = task_id;
+      // The server has closed it; the next list it sends will say the same.
+      this.setTasks(
+        this.tasks.map((task) => (task.task_id === task_id ? { ...task, status: "submitted" } : task)),
+      );
     }
   }
 
@@ -175,6 +218,10 @@ export class TelemetryClient {
     this.loadSeq = null;
 
     if (close.code !== SESSION_OPEN_ELSEWHERE) {
+      if (close.reason === UNKNOWN_SESSION) {
+        // The server no longer has this session, so the next page load must start a new one.
+        forgetIds();
+      }
       this.setStatus("stopped");
       console.error(
         `Telemetry capture stopped: connection closed (${close.code} ${close.reason}). ` +
@@ -251,6 +298,17 @@ export class TelemetryClient {
     });
   }
 
+  private openTask(): Task | undefined {
+    return this.tasks.find((task) => task.status === "active");
+  }
+
+  private setTasks(tasks: Task[]): void {
+    this.tasks = tasks;
+    for (const listener of this.taskListeners) {
+      listener(tasks);
+    }
+  }
+
   private setStatus(status: CaptureStatus): void {
     this.status = status;
     for (const listener of this.listeners) {
@@ -296,6 +354,14 @@ function savedIds(): SessionIds | null {
     return saved ? (JSON.parse(saved) as SessionIds) : null;
   } catch {
     return null;
+  }
+}
+
+function forgetIds(): void {
+  try {
+    sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // Blocked storage saved nothing to forget.
   }
 }
 

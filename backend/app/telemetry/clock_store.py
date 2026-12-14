@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
 from threading import Lock
 from uuid import UUID
@@ -12,9 +13,13 @@ from backend.app.telemetry.clock import (
 )
 
 class SessionLocks:
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self._guard = Lock()
         self._owners: dict[UUID, object] = {}
+        self._clock = clock
+        # A session not released since this server started counts as disconnected from the start.
+        self._started = clock()
+        self._released: dict[UUID, datetime] = {}
 
     def take(self, session_id: UUID, owner: object) -> bool:
         with self._guard:
@@ -31,10 +36,21 @@ class SessionLocks:
         with self._guard:
             return session_id in self._owners
 
+    def owner(self, session_id: UUID) -> object | None:
+        with self._guard:
+            return self._owners.get(session_id)
+
     def release(self, session_id: UUID, owner: object) -> None:
         with self._guard:
             if self._owners.get(session_id) is owner:
                 del self._owners[session_id]
+                self._released[session_id] = self._clock()
+
+    def disconnected_since(self, session_id: UUID) -> datetime | None:
+        with self._guard:
+            if session_id in self._owners:
+                return None
+            return self._released.get(session_id, self._started)
 
 
 class UnknownSession(Exception):

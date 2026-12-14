@@ -259,3 +259,62 @@ def test_a_tick_finishes_a_submitted_task_once(task):
     assert finals > 0
     tick()
     assert len(_vectors(session, "final")) == finals
+
+
+def _tick(locks, now):
+    return on_connection(lambda connection: run_tick(connection, locks, now))
+
+
+def _status(task_id):
+    return run_sql("SELECT status FROM tasks WHERE task_id = $1", task_id)[0]["status"]
+
+
+# The task starts at 10:00. Expiry counts from the latest of server start, disconnect and task start.
+@pytest.mark.parametrize(
+    ("server_start", "released", "deadline"),
+    [
+        ("10:05:00", None, "10:15:00"),
+        ("10:05:00", "10:12:00", "10:22:00"),
+        ("09:50:00", None, "10:10:00"),
+    ],
+    ids=["from-server-start", "from-the-disconnect", "from-the-task-start"],
+)
+def test_an_open_task_expires_ten_minutes_after_its_session_disconnects(
+    task, server_start, released, deadline
+):
+    session, task_id = task
+    now = [_at(server_start)]
+    locks = SessionLocks(clock=lambda: now[0])
+    if released:
+        owner = object()
+        locks.take(session, owner)
+        now[0] = _at(released)
+        locks.release(session, owner)
+
+    _tick(locks, _at(deadline) - pd.Timedelta(seconds=1))
+    assert _status(task_id) == "active"
+    _tick(locks, _at(deadline))
+    assert _status(task_id) == "expired"
+
+
+def test_a_connected_task_never_expires(task):
+    session, task_id = task
+    locks = SessionLocks(clock=lambda: _at("10:00:00"))
+    locks.take(session, object())
+
+    _tick(locks, _at("10:20:00"))
+    assert _status(task_id) == "active"
+
+
+def test_an_expired_task_gets_no_more_windows_and_no_final_pass(task):
+    session, task_id = task
+    _press(session, task_id, 0, 5)
+    locks = SessionLocks(clock=lambda: _at("10:00:00"))
+    _tick(locks, _at("10:10:00"))
+    assert _status(task_id) == "expired"
+
+    # Reconnecting does not reopen it.
+    locks.take(session, object())
+    _tick(locks, _at("10:10:12"))
+    assert _vectors(session, "live") == {}
+    assert _vectors(session, "final") == {}
