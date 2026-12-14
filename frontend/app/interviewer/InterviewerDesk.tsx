@@ -13,8 +13,6 @@ type Session = {
   tasks: Task[];
 };
 
-type Choice = Condition | "none" | "";
-
 type Message = { kind: "ok" | "error"; text: string };
 
 const CONDITION_LABELS: Record<Condition, string> = {
@@ -60,7 +58,7 @@ export default function InterviewerDesk() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [text, setText] = useState("");
-  const [condition, setCondition] = useState<Choice>("");
+  const [ideAi, setIdeAi] = useState(false);
   const [sending, setSending] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
 
@@ -89,7 +87,7 @@ export default function InterviewerDesk() {
   // The newest session is shown until the interviewer picks another.
   const selected = sessions?.find((session) => session.session_id === selectedId) ?? sessions?.[0];
   const open = selected?.tasks.find((task) => task.status === "active");
-  const canSend = selected !== undefined && text.trim() !== "" && condition !== "" && !sending;
+  const canSend = selected !== undefined && text.trim() !== "" && !sending;
 
   const select = (sessionId: string) => {
     setSelectedId(sessionId);
@@ -106,12 +104,12 @@ export default function InterviewerDesk() {
       const response = await fetch(`/api/telemetry/sessions/${selected.session_id}/tasks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question_text: text, condition: condition === "none" ? null : condition }),
+        body: JSON.stringify({ question_text: text, condition: ideAi ? "ide_ai" : null }),
       });
       if (response.status === 201) {
-        // The condition resets too, so every question's label is chosen on purpose.
+        // Off again after each send, so IDE AI is only ever on by choice.
         setText("");
-        setCondition("");
+        setIdeAi(false);
         setMessage({
           kind: "ok",
           text: selected.connected
@@ -189,7 +187,7 @@ export default function InterviewerDesk() {
                     <div className="question-body">
                       <p className="question-text">{task.question_text ?? "Untitled question"}</p>
                       <span className="question-condition">
-                        {task.condition ? CONDITION_LABELS[task.condition] : "No condition"}
+                        {task.condition ? CONDITION_LABELS[task.condition] : "IDE AI off"}
                       </span>
                     </div>
                     <span className="question-status">{STATUS_LABELS[task.status]}</span>
@@ -213,25 +211,19 @@ export default function InterviewerDesk() {
               onChange={(event) => setText(event.target.value)}
               placeholder="Write the question the candidate will answer."
             />
-            <label htmlFor="question-condition">Condition</label>
-            <select
-              id="question-condition"
-              value={condition}
-              onChange={(event) => setCondition(event.target.value as Choice)}
-            >
-              <option value="" disabled>
-                Choose a condition
-              </option>
-              <option value="no_ai">No AI</option>
-              {/* Off until the editor has an AI assistant, or ide_ai labels would describe no-AI work. */}
-              <option value="ide_ai" disabled>
-                IDE AI (needs the editor assistant)
-              </option>
-              <option value="external_ai">External AI (a chat tool outside the editor)</option>
-              <option value="none">No condition (not a study question)</option>
-            </select>
+            <label className="question-toggle">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={ideAi}
+                onChange={(event) => setIdeAi(event.target.checked)}
+              />
+              IDE AI
+            </label>
             <p className="field-note">
-              The candidate sees what the condition allows, and it labels this question&apos;s data for training.
+              {ideAi
+                ? "The candidate may use the AI suggestions in the editor, and this question is labelled IDE AI."
+                : "The question is sent with no condition."}
               {open && ` Q${open.seq + 1} is open, so a new question waits until it is submitted or expires.`}
             </p>
             <button className="button button-accent" type="submit" disabled={!canSend}>

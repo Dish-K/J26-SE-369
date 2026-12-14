@@ -548,11 +548,15 @@ button.button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
 .question-form label { font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
 
-.question-form textarea, .question-form select { width: 100%; padding: 10px 12px; border: 1px solid var(--color-text); background: #fff; color: var(--color-text); font: inherit; }
+.question-form textarea { width: 100%; padding: 10px 12px; border: 1px solid var(--color-text); background: #fff; color: var(--color-text); font: inherit; }
 
 .question-form textarea { min-height: 120px; resize: vertical; }
 
 .question-form .button { justify-self: start; }
+
+.question-toggle { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+
+.question-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--color-text); }
 
 .field-note { margin: 0; color: var(--color-muted); font-size: 13px; }
 
